@@ -1,0 +1,26 @@
+# Build outputs
+bin/
+obj/
+dist/
+out/
+PublishProfiles/
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Test results
+TestResults/
+coverage/
+
+# Bundled helper binaries (copied during build)
+PixeldrainDownloader/Helpers/
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

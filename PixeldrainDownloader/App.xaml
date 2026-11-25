@@ -1,0 +1,22 @@
+<Application x:Class="PixeldrainDownloader.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:PixeldrainDownloader.Converters"
+             ShutdownMode="OnMainWindowClose">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/AppTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
+            <conv:StringNotEmptyToVisibilityConverter x:Key="StringNotEmptyToVis" />
+            <conv:FilenameToIconConverter x:Key="FilenameToIcon" />
+            <conv:StatusToProgressBrushConverter x:Key="StatusToProgressBrush" />
+            <conv:StatusToTextBrushConverter x:Key="StatusToTextBrush" />
+            <conv:BypassToForegroundBrushConverter x:Key="BypassToForegroundBrush" />
+            <conv:BypassToBackgroundBrushConverter x:Key="BypassToBackgroundBrush" />
+            <conv:ProgressToWidthConverter x:Key="ProgressToWidth" />
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>
