@@ -11,32 +11,31 @@ A native Windows (.NET 9 WPF) port of [m-borg/pixeldrain-downloader](https://git
 - **Slow-mirror detection & switching** (switches automatically below `3.0 MB/s` after a `20s` warm-up, configurable in Settings `Ctrl+,`)
 - **Live progress bar, speed, ETA, Pause/Resume, Show in Explorer, native Windows file icons, and per-download `aria2c` log viewer**
 - **Adaptive Windows 11 Dark / Light theme** following your system theme, with Windows Job Object cleanup so no orphaned `aria2c.exe` processes remain on exit
-- **Portable Windows build** with `aria2c.exe` bundled inside `Helpers\`
+- **Single standalone `PixeldrainDownloader.exe`** with `aria2c.exe` embedded inside
 
 ## Install (Windows 10 / 11 x64)
 
-1. Download `Pixeldrain-Downloader-Windows-x64.zip` from [Releases](../../releases).
-2. Unzip to a folder of your choice and run `PixeldrainDownloader.exe` (self-contained — `.NET 9` runtime and `aria2c.exe` are bundled).
+1. Download `PixeldrainDownloader.exe` from [Releases](../../releases).
+2. Double-click to run (`aria2c.exe` is embedded — requires [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/9.0) if not already installed).
 3. If Windows SmartScreen warns about the unsigned app on first launch, click **More info** → **Run anyway**.
 
 ## Build from Source
 
-Requires the .NET 9 SDK and `aria2` (optional for bundling):
+Requires the .NET 9 SDK and `aria2` (optional for embedding):
 
 ```powershell
 winget install aria2.aria2
 .\scripts\build_app.ps1
 ```
 
-To build a fully self-contained portable package (no .NET runtime required on target PC):
+To build a self-contained single `.exe` (no .NET runtime required on target PC):
 
 ```powershell
 .\scripts\build_app.ps1 -SelfContained
 ```
 
-Outputs:
-- `dist\PixeldrainDownloader\PixeldrainDownloader.exe`
-- `dist\Pixeldrain-Downloader-Windows-x64.zip`
+Output:
+- `dist\PixeldrainDownloader.exe`
 
 ## Run Tests
 

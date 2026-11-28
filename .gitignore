@@ -17,8 +17,9 @@ PublishProfiles/
 TestResults/
 coverage/
 
-# Bundled helper binaries (copied during build)
+# Bundled helper binaries (generated during build)
 PixeldrainDownloader/Helpers/
+PixeldrainDownloader/Resources/aria2c.exe.gz
 
 # OS files
 Thumbs.db

@@ -13,6 +13,12 @@
     <AssemblyTitle>Pixeldrain Downloader</AssemblyTitle>
     <Version>1.0.0</Version>
     <Company>m-borg</Company>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,6 +28,10 @@
   <ItemGroup>
     <Resource Include="Assets\AppIcon.ico" />
     <Resource Include="Assets\AppIcon.png" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('Resources\aria2c.exe.gz')">
+    <EmbeddedResource Include="Resources\aria2c.exe.gz" LogicalName="PixeldrainDownloader.Resources.aria2c.exe.gz" />
   </ItemGroup>
 
 </Project>
