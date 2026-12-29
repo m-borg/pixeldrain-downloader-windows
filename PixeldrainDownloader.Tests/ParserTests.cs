@@ -257,6 +257,11 @@ public sealed class ParserTests
                 WarmupSeconds = 30,
                 CheckIntervalSeconds = 10,
                 ConnectionsPerMirror = 12,
+                TotalConnections = 28,
+                MaxConcurrentDownloads = 5,
+                DiskCacheMB = 128,
+                MultiMirrorEnabled = false,
+                DisableIPv6 = false,
                 PlayCompletionSound = false,
                 UseBypassProxies = false
             };
@@ -266,6 +271,11 @@ public sealed class ParserTests
             Assert.Equal(30, reloaded.WarmupSeconds);
             Assert.Equal(10, reloaded.CheckIntervalSeconds);
             Assert.Equal(12, reloaded.ConnectionsPerMirror);
+            Assert.Equal(28, reloaded.TotalConnections);
+            Assert.Equal(5, reloaded.MaxConcurrentDownloads);
+            Assert.Equal(128, reloaded.DiskCacheMB);
+            Assert.False(reloaded.MultiMirrorEnabled);
+            Assert.False(reloaded.DisableIPv6);
             Assert.False(reloaded.PlayCompletionSound);
             Assert.False(reloaded.UseBypassProxies);
 
@@ -273,13 +283,280 @@ public sealed class ParserTests
             Assert.Equal(3.0, reloaded.MinimumSpeedMBps);
             Assert.Equal(20, reloaded.WarmupSeconds);
             Assert.Equal(6, reloaded.CheckIntervalSeconds);
-            Assert.Equal(8, reloaded.ConnectionsPerMirror);
+            Assert.Equal(16, reloaded.ConnectionsPerMirror);
+            Assert.Equal(24, reloaded.TotalConnections);
+            Assert.Equal(3, reloaded.MaxConcurrentDownloads);
+            Assert.Equal(64, reloaded.DiskCacheMB);
+            Assert.True(reloaded.MultiMirrorEnabled);
+            Assert.True(reloaded.DisableIPv6);
             Assert.True(reloaded.PlayCompletionSound);
             Assert.True(reloaded.UseBypassProxies);
         }
         finally
         {
             if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void AdaptiveMinSplitSizeScalesWithFileSize()
+    {
+        Assert.Equal("1M", BypassProxyService.GetAdaptiveMinSplitSize(null));
+        Assert.Equal("1M", BypassProxyService.GetAdaptiveMinSplitSize(10L * 1024 * 1024));
+        Assert.Equal("4M", BypassProxyService.GetAdaptiveMinSplitSize(150L * 1024 * 1024));
+        Assert.Equal("8M", BypassProxyService.GetAdaptiveMinSplitSize(2L * 1024 * 1024 * 1024));
+    }
+
+    [Fact]
+    public void RandomizedCdnCandidatesIncludeAllMirrorsUniquely()
+    {
+        var candidates = BypassProxyService.GetCandidateUrls(
+            new DownloadTargetKind.File("abc123"),
+            [],
+            includeBypassProxies: false,
+            maxCdnMirrors: 48,
+            random: new Random(42),
+            randomizeCdnOrder: true);
+
+        Assert.Equal(48, candidates.Count);
+        Assert.Equal(48, candidates.Select(c => c.Label).Distinct().Count());
+        Assert.NotEqual("cdn01", candidates[0].Label);
+    }
+
+    [Fact]
+    public async Task RaceHedgedReturnsFastFallbackWhenPrimaryIsSlow()
+    {
+        string[] hosts = ["slow-primary", "fast-secondary", "also-slow"];
+        var result = await PixeldrainApi.RaceHedgedAsync(hosts, async (host, ct) =>
+        {
+            if (host == "fast-secondary")
+            {
+                await Task.Delay(20, ct);
+                return "ok-from-secondary";
+            }
+            await Task.Delay(5000, ct);
+            return "too-late";
+        }, hedgeDelayMs: 50, CancellationToken.None);
+
+        Assert.Equal("ok-from-secondary", result);
+    }
+
+    [Fact]
+    public void FormatEtaFormatsSecondsMinutesAndHours()
+    {
+        Assert.Equal(string.Empty, DownloadManager.FormatEta(1000, 0));
+        Assert.Equal("45s", DownloadManager.FormatEta(45_000, 1_000));
+        Assert.Equal("3m59s", DownloadManager.FormatEta(239_000, 1_000));
+        Assert.Equal("1h05m", DownloadManager.FormatEta(3_900_000, 1_000));
+    }
+
+    [Fact]
+    public async Task Aria2RpcMultiMirrorDownloadAndGracefulShutdownWorks()
+    {
+        var aria2 = Aria2Locator.Locate();
+        if (aria2 is null) return;
+
+        // Serve a 2 MiB file over two local loopback HTTP range servers
+        var payload = new byte[2 * 1024 * 1024];
+        new Random(123).NextBytes(payload);
+
+        var port1 = Aria2RpcClient.AllocateFreeLoopbackPort();
+        var port2 = Aria2RpcClient.AllocateFreeLoopbackPort();
+        var tempDir = Path.Combine(Path.GetTempPath(), "pd-rpc-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        using var listener = new System.Net.HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port1}/");
+        listener.Prefixes.Add($"http://127.0.0.1:{port2}/");
+        listener.Start();
+
+        using var serverCts = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!serverCts.IsCancellationRequested)
+            {
+                System.Net.HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    break;
+                }
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        ctx.Response.AddHeader("Accept-Ranges", "bytes");
+                        ctx.Response.ContentType = "application/octet-stream";
+
+                        var rangeHeader = ctx.Request.Headers["Range"];
+                        if (!string.IsNullOrEmpty(rangeHeader) && rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var parts = rangeHeader["bytes=".Length..].Split('-');
+                            var start = int.Parse(parts[0]);
+                            var end = parts.Length > 1 && !string.IsNullOrEmpty(parts[1]) ? int.Parse(parts[1]) : payload.Length - 1;
+                            var count = end - start + 1;
+                            ctx.Response.StatusCode = 206;
+                            ctx.Response.AddHeader("Content-Range", $"bytes {start}-{end}/{payload.Length}");
+                            ctx.Response.ContentLength64 = count;
+                            if (!ctx.Request.HttpMethod.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+                            {
+                                await ctx.Response.OutputStream.WriteAsync(payload.AsMemory(start, count)).ConfigureAwait(false);
+                            }
+                        }
+                        else
+                        {
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.ContentLength64 = payload.Length;
+                            if (!ctx.Request.HttpMethod.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+                            {
+                                await ctx.Response.OutputStream.WriteAsync(payload).ConfigureAwait(false);
+                            }
+                        }
+                        ctx.Response.Close();
+                    }
+                    catch { }
+                });
+            }
+        });
+
+        try
+        {
+            var settingsPath = Path.Combine(tempDir, "settings.json");
+            var settings = new AppSettings(settingsPath);
+            var logs = new List<string>();
+
+            using var controller = new Aria2ProcessController(aria2.Path, settings, line => logs.Add(line), jobObject: null);
+            controller.Start();
+
+            Assert.True(await controller.Rpc.WaitUntilReadyAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
+
+            var gid = await controller.Rpc.AddUriAsync(
+                [$"http://127.0.0.1:{port1}/file.bin", $"http://127.0.0.1:{port2}/file.bin"],
+                new Dictionary<string, string>
+                {
+                    ["dir"] = tempDir,
+                    ["out"] = "downloaded.bin",
+                    ["max-connection-per-server"] = "4",
+                    ["split"] = "8",
+                    ["min-split-size"] = "1M",
+                    ["stream-piece-selector"] = "inorder"
+                },
+                CancellationToken.None);
+
+            Assert.False(string.IsNullOrEmpty(gid));
+            controller.SetGid(gid!);
+
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+            Aria2RpcStatus? finalStatus = null;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                finalStatus = await controller.Rpc.TellStatusAsync(gid!, CancellationToken.None);
+                if (finalStatus is not null && finalStatus.Status is "complete" or "error")
+                {
+                    break;
+                }
+                await Task.Delay(100);
+            }
+
+            await controller.GracefulShutdownAndWaitAsync(TimeSpan.FromSeconds(3));
+
+            Assert.NotNull(finalStatus);
+            Assert.Equal("complete", finalStatus!.Status);
+            Assert.True(controller.HasExited);
+
+            var downloadedPath = Path.Combine(tempDir, "downloaded.bin");
+            Assert.True(File.Exists(downloadedPath));
+            Assert.False(File.Exists(downloadedPath + ".aria2"));
+            Assert.Equal(payload, await File.ReadAllBytesAsync(downloadedPath));
+        }
+        finally
+        {
+            serverCts.Cancel();
+            listener.Stop();
+            try { await serverTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void IsDownloadCompleteRequiresExactSizeWhenTotalBytesKnown()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pd-complete-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var filePath = Path.Combine(tempDir, "video.mkv");
+            File.WriteAllBytes(filePath, new byte[910]);
+
+            var item = new DownloadItem(
+                new DownloadTargetKind.File("abc"),
+                "https://pixeldrain.com/u/abc",
+                "video.mkv",
+                tempDir,
+                totalBytes: 1000);
+
+            // Truncated file without .aria2 must NOT be treated as complete when TotalBytes is known
+            Assert.False(DownloadManager.IsDownloadComplete(item));
+
+            // Exact match without .aria2 IS complete
+            File.WriteAllBytes(filePath, new byte[1000]);
+            Assert.True(DownloadManager.IsDownloadComplete(item));
+
+            // Even with exact size, if .aria2 still exists, NOT complete
+            File.WriteAllText(filePath + ".aria2", "pending");
+            Assert.False(DownloadManager.IsDownloadComplete(item));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SizeSummaryFloorsPercentBelowOneHundredUntilCompleted()
+    {
+        var item = new DownloadItem(
+            new DownloadTargetKind.File("abc"),
+            "https://pixeldrain.com/u/abc",
+            "video.mkv",
+            Path.GetTempPath(),
+            totalBytes: 1000)
+        {
+            Status = DownloadStatusKind.Downloading,
+            DownloadedBytes = 999
+        };
+
+        Assert.EndsWith("(99%)", item.SizeSummary);
+
+        item.Status = DownloadStatusKind.Completed;
+        Assert.DoesNotContain("(99%)", item.SizeSummary);
+    }
+
+    [Fact]
+    public async Task PauseThenGracefulShutdownStopsAria2ProcessReliably()
+    {
+        var aria2 = Aria2Locator.Locate();
+        if (aria2 is null) return;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "pd-pause-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var settings = new AppSettings(Path.Combine(tempDir, "settings.json"));
+            using var controller = new Aria2ProcessController(aria2.Path, settings, _ => { }, jobObject: null);
+            controller.Start();
+            Assert.True(await controller.Rpc.WaitUntilReadyAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
+
+            await controller.GracefulShutdownAndWaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(controller.HasExited);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 }

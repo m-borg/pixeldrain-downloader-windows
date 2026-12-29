@@ -57,10 +57,17 @@ public partial class SettingsWindow : Window
         FolderPathText.ToolTip = _settings.DownloadDirectory;
         CompletionSoundToggle.IsChecked = _settings.PlayCompletionSound;
         UseBypassToggle.IsChecked = _settings.UseBypassProxies;
+        MultiMirrorToggle.IsChecked = _settings.MultiMirrorEnabled;
+        DisableIPv6Toggle.IsChecked = _settings.DisableIPv6;
+
+        TotalConnectionsText.Text = $"{_settings.TotalConnections}";
+        ConnectionsText.Text = $"{_settings.ConnectionsPerMirror}";
+        MaxConcurrentText.Text = $"{_settings.MaxConcurrentDownloads}";
+        DiskCacheText.Text = $"{_settings.DiskCacheMB} MB";
+
         MinSpeedText.Text = string.Format(CultureInfo.InvariantCulture, "{0:0.0} MB/s", _settings.MinimumSpeedMBps);
         WarmupText.Text = $"{_settings.WarmupSeconds}s";
         CheckIntervalText.Text = $"{_settings.CheckIntervalSeconds}s";
-        ConnectionsText.Text = $"{_settings.ConnectionsPerMirror}";
     }
 
     private void ChooseFolderButton_Click(object sender, RoutedEventArgs e)
@@ -85,6 +92,12 @@ public partial class SettingsWindow : Window
     private void UseBypassToggle_Click(object sender, RoutedEventArgs e)
         => _settings.UseBypassProxies = UseBypassToggle.IsChecked == true;
 
+    private void MultiMirrorToggle_Click(object sender, RoutedEventArgs e)
+        => _settings.MultiMirrorEnabled = MultiMirrorToggle.IsChecked == true;
+
+    private void DisableIPv6Toggle_Click(object sender, RoutedEventArgs e)
+        => _settings.DisableIPv6 = DisableIPv6Toggle.IsChecked == true;
+
     private async void RefreshProxiesButton_Click(object sender, RoutedEventArgs e)
     {
         RefreshProxiesButton.IsEnabled = false;
@@ -101,6 +114,54 @@ public partial class SettingsWindow : Window
             RefreshProxiesButton.Content = "Refresh";
             RefreshProxiesButton.IsEnabled = true;
         }
+    }
+
+    private void TotalConnectionsDown_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.TotalConnections -= 4;
+        SyncFromSettings();
+    }
+
+    private void TotalConnectionsUp_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.TotalConnections += 4;
+        SyncFromSettings();
+    }
+
+    private void ConnectionsDown_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.ConnectionsPerMirror -= 1;
+        SyncFromSettings();
+    }
+
+    private void ConnectionsUp_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.ConnectionsPerMirror += 1;
+        SyncFromSettings();
+    }
+
+    private void MaxConcurrentDown_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.MaxConcurrentDownloads -= 1;
+        SyncFromSettings();
+    }
+
+    private void MaxConcurrentUp_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.MaxConcurrentDownloads += 1;
+        SyncFromSettings();
+    }
+
+    private void DiskCacheDown_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.DiskCacheMB -= 16;
+        SyncFromSettings();
+    }
+
+    private void DiskCacheUp_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.DiskCacheMB += 16;
+        SyncFromSettings();
     }
 
     private void MinSpeedDown_Click(object sender, RoutedEventArgs e)
@@ -136,18 +197,6 @@ public partial class SettingsWindow : Window
     private void CheckIntervalUp_Click(object sender, RoutedEventArgs e)
     {
         _settings.CheckIntervalSeconds += 1;
-        SyncFromSettings();
-    }
-
-    private void ConnectionsDown_Click(object sender, RoutedEventArgs e)
-    {
-        _settings.ConnectionsPerMirror -= 1;
-        SyncFromSettings();
-    }
-
-    private void ConnectionsUp_Click(object sender, RoutedEventArgs e)
-    {
-        _settings.ConnectionsPerMirror += 1;
         SyncFromSettings();
     }
 

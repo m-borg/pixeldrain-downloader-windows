@@ -99,35 +99,22 @@ public static class PixeldrainApi
         string preferredHost = "pixeldrain.com",
         CancellationToken cancellationToken = default)
     {
-        foreach (var host in OrderedHosts(preferredHost, includeCdn: true))
+        var hosts = OrderedHosts(preferredHost, includeCdn: true);
+        return await RaceHedgedAsync(hosts, async (host, ct) =>
         {
             var url = $"https://{host}/api/file/{fileId}/info";
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.UserAgent.ParseAdd("PixeldrainDownloader/1.0");
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.UserAgent.ParseAdd("PixeldrainDownloader/1.0");
 
-                using var response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) continue;
+            using var response = await HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
 
-                var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-                var info = JsonSerializer.Deserialize<PixeldrainFileInfo>(bytes);
-                if (info is not null && info.Success != false && !string.IsNullOrEmpty(info.Name))
-                {
-                    return info;
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                continue;
-            }
-        }
-
-        return null;
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            var info = JsonSerializer.Deserialize<PixeldrainFileInfo>(bytes);
+            return info is not null && info.Success != false && !string.IsNullOrEmpty(info.Name)
+                ? info
+                : null;
+        }, hedgeDelayMs: 900, cancellationToken).ConfigureAwait(false);
     }
 
     public static async Task<(string Filename, long? Size)?> ProbeFilenameFromHeadersAsync(
@@ -137,7 +124,7 @@ public static class PixeldrainApi
         var proxies = await BypassProxyService.Shared.LoadProxiesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         var probeUrls = new List<Uri>();
 
-        foreach (var proxy in proxies.Take(2))
+        foreach (var proxy in proxies.Take(3))
         {
             var built = BypassProxyService.BuildProxyUrl(proxy, new DownloadTargetKind.File(fileId));
             if (built is not null)
@@ -148,48 +135,125 @@ public static class PixeldrainApi
 
         probeUrls.Add(new Uri($"https://cdn01.pixeldrain.eu.cc/api/file/{fileId}"));
 
-        foreach (var url in probeUrls)
+        var result = await RaceHedgedAsync(probeUrls, async (url, ct) =>
         {
+            using var request = new HttpRequestMessage(HttpMethod.Head, url);
+            request.Headers.UserAgent.ParseAdd("PixeldrainDownloader/1.0");
+
+            using var response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            if (status is < 200 or >= 400) return null;
+
+            string? disposition = null;
+            if (response.Content.Headers.TryGetValues("Content-Disposition", out var contentValues))
+            {
+                disposition = contentValues.FirstOrDefault();
+            }
+            else if (response.Headers.TryGetValues("Content-Disposition", out var headerValues))
+            {
+                disposition = headerValues.FirstOrDefault();
+            }
+
+            if (string.IsNullOrEmpty(disposition)) return null;
+
+            var filename = ParseContentDispositionFilename(disposition);
+            if (string.IsNullOrEmpty(filename)) return null;
+
+            var len = response.Content.Headers.ContentLength;
+            return new HeaderProbeResult(filename, len is > 0 ? len : null);
+        }, hedgeDelayMs: 0, cancellationToken).ConfigureAwait(false);
+
+        return result is null ? null : (result.Filename, result.Size);
+    }
+
+    public sealed record MirrorProbeResult(
+        DownloadCandidate Candidate,
+        long? ContentLength,
+        bool SupportsRanges,
+        double LatencyMs);
+
+    /// <summary>
+    /// Concurrently HEAD-probes a set of candidate mirrors to filter out dead/429/HTML-error endpoints
+    /// and rank healthy range-capable mirrors by lowest response latency.
+    /// </summary>
+    public static async Task<IReadOnlyList<MirrorProbeResult>> ProbeHealthyMirrorsAsync(
+        IReadOnlyList<DownloadCandidate> candidates,
+        long? expectedSize,
+        int maxHealthy = 6,
+        int timeoutMs = 2500,
+        CancellationToken cancellationToken = default)
+    {
+        if (candidates.Count == 0) return [];
+
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCts.CancelAfter(timeoutMs);
+
+        var tasks = candidates.Select(async candidate =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Head, url);
+                using var request = new HttpRequestMessage(HttpMethod.Head, candidate.Url);
                 request.Headers.UserAgent.ParseAdd("PixeldrainDownloader/1.0");
 
-                using var response = await HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-                var status = (int)response.StatusCode;
-                if (status is < 200 or >= 400) continue;
+                using var response = await HttpClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    probeCts.Token).ConfigureAwait(false);
 
-                string? disposition = null;
-                if (response.Content.Headers.TryGetValues("Content-Disposition", out var contentValues))
+                sw.Stop();
+
+                if (!response.IsSuccessStatusCode) return null;
+
+                var mediaType = response.Content.Headers.ContentType?.MediaType;
+                if (!string.IsNullOrEmpty(mediaType)
+                    && mediaType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
                 {
-                    disposition = contentValues.FirstOrDefault();
-                }
-                else if (response.Headers.TryGetValues("Content-Disposition", out var headerValues))
-                {
-                    disposition = headerValues.FirstOrDefault();
+                    return null;
                 }
 
-                if (!string.IsNullOrEmpty(disposition))
+                var len = response.Content.Headers.ContentLength;
+                if (expectedSize is > 0 && len is > 0 && len.Value != expectedSize.Value)
                 {
-                    var filename = ParseContentDispositionFilename(disposition);
-                    if (!string.IsNullOrEmpty(filename))
-                    {
-                        var len = response.Content.Headers.ContentLength;
-                        return (filename, len is > 0 ? len : null);
-                    }
+                    return null;
                 }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
+
+                var supportsRanges = response.Headers.AcceptRanges.Any(v =>
+                    v.Equals("bytes", StringComparison.OrdinalIgnoreCase));
+
+                return new MirrorProbeResult(candidate, len is > 0 ? len : null, supportsRanges, sw.Elapsed.TotalMilliseconds);
             }
             catch
             {
-                continue;
+                return null;
+            }
+        }).ToList();
+
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var valid = results.Where(r => r is not null).Select(r => r!).ToList();
+
+        if (expectedSize is null && valid.Count > 1)
+        {
+            var dominantLength = valid
+                .Where(v => v.ContentLength is > 0)
+                .GroupBy(v => v.ContentLength!.Value)
+                .OrderByDescending(g => g.Count())
+                .ThenByDescending(g => g.Key)
+                .FirstOrDefault()?.Key;
+
+            if (dominantLength.HasValue)
+            {
+                valid = valid
+                    .Where(v => v.ContentLength is null || v.ContentLength == dominantLength.Value)
+                    .ToList();
             }
         }
 
-        return null;
+        return valid
+            .OrderByDescending(v => v.SupportsRanges)
+            .ThenBy(v => v.LatencyMs)
+            .Take(maxHealthy)
+            .ToList();
     }
 
     public static async Task<ResolvedPixeldrainPackage?> ResolveListAsync(
@@ -199,55 +263,33 @@ public static class PixeldrainApi
     {
         var hosts = OrderedHosts(preferredHost, includeCdn: false);
 
-        // 1. Try Pixeldrain JSON API (/api/list/{id})
-        foreach (var host in hosts)
+        var apiPkg = await RaceHedgedAsync(hosts, async (host, ct) =>
         {
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/api/list/{listId}");
-                request.Headers.UserAgent.ParseAdd("PixeldrainDownloader/1.0");
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/api/list/{listId}");
+            request.Headers.UserAgent.ParseAdd("PixeldrainDownloader/1.0");
 
-                using var response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) continue;
+            using var response = await HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
 
-                var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-                var pkg = ParseListJson(bytes, listId);
-                if (pkg is not null) return pkg;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                continue;
-            }
-        }
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            return ParseListJson(bytes, listId);
+        }, hedgeDelayMs: 900, cancellationToken).ConfigureAwait(false);
 
-        // 2. Fallback: scrape /l/{id} HTML
-        foreach (var host in hosts)
+        if (apiPkg is not null) return apiPkg;
+
+        var htmlPkg = await RaceHedgedAsync(hosts, async (host, ct) =>
         {
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/l/{listId}");
-                request.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/l/{listId}");
+            request.Headers.UserAgent.ParseAdd("Mozilla/5.0");
 
-                using var response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) continue;
+            using var response = await HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
 
-                var html = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                var pkg = ParseListHtml(html, listId);
-                if (pkg is not null) return pkg;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                continue;
-            }
-        }
+            var html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return ParseListHtml(html, listId);
+        }, hedgeDelayMs: 900, cancellationToken).ConfigureAwait(false);
+
+        if (htmlPkg is not null) return htmlPkg;
 
         var zipOnly = new ResolvedPixeldrainEntry(
             new DownloadTargetKind.ListZip(listId),
@@ -263,29 +305,19 @@ public static class PixeldrainApi
         CancellationToken cancellationToken = default)
     {
         var hosts = OrderedHosts(preferredHost, includeCdn: false);
-        foreach (var host in hosts)
+        var pkg = await RaceHedgedAsync(hosts, async (host, ct) =>
         {
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/d/{dirId}");
-                request.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}/d/{dirId}");
+            request.Headers.UserAgent.ParseAdd("Mozilla/5.0");
 
-                using var response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) continue;
+            using var response = await HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
 
-                var html = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                var pkg = ParseDirectoryHtml(html, dirId);
-                if (pkg is not null) return pkg;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                continue;
-            }
-        }
+            var html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return ParseDirectoryHtml(html, dirId);
+        }, hedgeDelayMs: 900, cancellationToken).ConfigureAwait(false);
+
+        if (pkg is not null) return pkg;
 
         var fallbackZip = new ResolvedPixeldrainEntry(
             new DownloadTargetKind.DirectoryZip(dirId),
@@ -293,6 +325,81 @@ public static class PixeldrainApi
             Size: null,
             Subfolder: null);
         return new ResolvedPixeldrainPackage(dirId, [], fallbackZip);
+    }
+
+    private sealed record HeaderProbeResult(string Filename, long? Size);
+
+    /// <summary>
+    /// Starts the first target immediately; if it does not return a non-null result within hedgeDelayMs,
+    /// launches all remaining targets concurrently and returns the first non-null result, cancelling losers.
+    /// </summary>
+    public static async Task<TResult?> RaceHedgedAsync<TTarget, TResult>(
+        IReadOnlyList<TTarget> targets,
+        Func<TTarget, CancellationToken, Task<TResult?>> attempt,
+        int hedgeDelayMs,
+        CancellationToken cancellationToken) where TResult : class
+    {
+        if (targets.Count == 0) return null;
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var ct = linkedCts.Token;
+
+        async Task<TResult?> SafeAttempt(TTarget target)
+        {
+            try
+            {
+                return await attempt(target, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        var inFlight = new List<Task<TResult?>>(targets.Count);
+        var firstTask = SafeAttempt(targets[0]);
+        inFlight.Add(firstTask);
+
+        if (targets.Count > 1 && hedgeDelayMs > 0)
+        {
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var delayTask = Task.Delay(hedgeDelayMs, delayCts.Token);
+            var completed = await Task.WhenAny(firstTask, delayTask).ConfigureAwait(false);
+            delayCts.Cancel();
+            if (completed == firstTask)
+            {
+                var firstResult = await firstTask.ConfigureAwait(false);
+                if (firstResult is not null)
+                {
+                    linkedCts.Cancel();
+                    return firstResult;
+                }
+            }
+        }
+
+        for (var i = 1; i < targets.Count; i++)
+        {
+            inFlight.Add(SafeAttempt(targets[i]));
+        }
+
+        while (inFlight.Count > 0)
+        {
+            var finished = await Task.WhenAny(inFlight).ConfigureAwait(false);
+            inFlight.Remove(finished);
+
+            var result = await finished.ConfigureAwait(false);
+            if (result is not null)
+            {
+                linkedCts.Cancel();
+                return result;
+            }
+        }
+
+        return null;
     }
 
     // Pure Parsers (unit-tested)

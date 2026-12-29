@@ -136,6 +136,9 @@ public partial class MainWindow : Window
 
     private bool IsZipMode => ZipModeRadio.IsChecked == true;
 
+    private bool ShowMultiFileComposer =>
+        IsMultiFilePackage && _resolvedPackage is { Entries.Count: > 0 };
+
     private bool CanStartDownload
     {
         get
@@ -147,7 +150,7 @@ public partial class MainWindow : Window
                 return _resolvedPackage?.ZipEntry is not null;
             }
 
-            var name = IsMultiFilePackage ? ZipNameTextBox.Text : FilenameTextBox.Text;
+            var name = ShowMultiFileComposer ? ZipNameTextBox.Text : FilenameTextBox.Text;
             return !string.IsNullOrWhiteSpace(name);
         }
     }
@@ -446,7 +449,7 @@ public partial class MainWindow : Window
 
                 if (pkg.ZipEntry is not null)
                 {
-                    var chosen = ZipNameTextBox.Text.Trim();
+                    var chosen = (ShowMultiFileComposer ? ZipNameTextBox.Text : FilenameTextBox.Text).Trim();
                     var finalName = string.IsNullOrEmpty(chosen) ? pkg.ZipEntry.Filename : chosen;
                     _downloadManager.StartDownload(
                         pkg.ZipEntry.Target,

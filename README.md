@@ -11,7 +11,7 @@ Windows port of [pixeldrain-downloader](https://github.com/m-borg/pixeldrain-dow
 
 ## Install (Windows 10 / 11 x64)
 
-1. Download `pixeldrain-downloader-v1.0.0.exe` from [Releases](../../releases).
+1. Download `pixeldrain-downloader-v1.1.0.exe` from [Releases](../../releases).
 2. Double-click to run (requires [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/9.0) if not already installed).
 3. If SmartScreen warns on first launch, click **More info** → **Run anyway**.
 

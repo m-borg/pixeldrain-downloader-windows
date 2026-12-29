@@ -8,4 +8,8 @@
     <AssemblyName>PixeldrainDownloader.Core</AssemblyName>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="PixeldrainDownloader.Tests" />
+  </ItemGroup>
+
 </Project>

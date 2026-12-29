@@ -143,7 +143,10 @@ public sealed class DownloadItem : INotifyPropertyChanged
                 OnPropertyChanged(nameof(ProgressPercent));
                 OnPropertyChanged(nameof(SizeSummary));
                 OnPropertyChanged(nameof(HasSizeSummary));
-                RefreshFileExists();
+                if (!_fileExistsOnDisk && value > 0)
+                {
+                    RefreshFileExists();
+                }
             }
         }
     }
@@ -235,7 +238,8 @@ public sealed class DownloadItem : INotifyPropertyChanged
             }
             if (_totalBytes is > 0)
             {
-                var pct = (int)Math.Round(ProgressFraction * 100.0);
+                var pct = (int)Math.Floor(ProgressFraction * 100.0);
+                if (_status != DownloadStatusKind.Completed && pct >= 100) pct = 99;
                 return $"{FormatBytes(_downloadedBytes)} / {FormatBytes(_totalBytes.Value)} ({pct}%)";
             }
             if (_downloadedBytes > 0)

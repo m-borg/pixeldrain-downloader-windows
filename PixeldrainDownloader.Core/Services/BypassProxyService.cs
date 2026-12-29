@@ -215,14 +215,16 @@ public sealed class BypassProxyService
         IReadOnlyList<Uri> proxies,
         bool includeBypassProxies,
         int maxCdnMirrors,
-        Random? random = null)
+        Random? random = null,
+        bool randomizeCdnOrder = false)
     {
         var candidates = new List<DownloadCandidate>();
+        var rng = random ?? Random.Shared;
 
         if (includeBypassProxies && proxies.Count > 0)
         {
             var shuffled = proxies.ToArray();
-            (random ?? Random.Shared).Shuffle(shuffled);
+            rng.Shuffle(shuffled);
 
             foreach (var proxy in shuffled)
             {
@@ -238,7 +240,13 @@ public sealed class BypassProxyService
         if (target is DownloadTargetKind.File fileTarget)
         {
             var count = Math.Max(1, maxCdnMirrors);
-            for (var index = 1; index <= count; index++)
+            var indices = Enumerable.Range(1, count).ToArray();
+            if (randomizeCdnOrder)
+            {
+                rng.Shuffle(indices);
+            }
+
+            foreach (var index in indices)
             {
                 var url = new Uri($"https://cdn{index:D2}.pixeldrain.eu.cc/api/file/{fileTarget.Id}");
                 candidates.Add(new DownloadCandidate(url, $"cdn{index:D2}", IsBypassProxy: false));
@@ -247,6 +255,13 @@ public sealed class BypassProxyService
 
         return candidates;
     }
+
+    public static string GetAdaptiveMinSplitSize(long? totalBytes) => totalBytes switch
+    {
+        >= 500L * 1024 * 1024 => "8M",
+        >= 50L * 1024 * 1024 => "4M",
+        _ => "1M"
+    };
 
     private (List<Uri> Proxies, DateTimeOffset Timestamp) ReadCache()
     {
